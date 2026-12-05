@@ -515,6 +515,7 @@ async function refresh(force = false) {
     status.className = `status ${data.activity.status}`;
     status.lastElementChild.textContent = data.activity.message;
     renderDownload(downloadData.download);
+    renderArchive(data.archiveJob);
   } catch {
     const status = document.querySelector('#status'); status.className = 'status error'; status.lastElementChild.textContent = 'Connection lost';
   }
@@ -927,7 +928,7 @@ async function refreshStorage() {
     const data = await response.json();
     const list = document.querySelector('#storage-sizes');
     list.replaceChildren();
-    for (const [label, bytes] of [['Gallery media', data.sizes.gallery], ['Inbox', data.sizes.inbox], ['Processed archives', data.sizes.processed], ['Gallery Trash', data.sizes.trash], ['Image Trash', data.sizes.imageTrash], ['Retained JPEG originals', data.sizes.jpegOriginals], ['Download cache', data.sizes.downloads], ['Image previews', data.sizes.previews], ['Video posters', data.sizes.posters], ['Drive free', data.free], ['Drive total', data.total]]) {
+    for (const [label, bytes] of [['Gallery media', data.sizes.gallery], ['Inbox', data.sizes.inbox], ['Outbox', data.sizes.outbox], ['Processed archives', data.sizes.processed], ['Gallery Trash', data.sizes.trash], ['Image Trash', data.sizes.imageTrash], ['Retained JPEG originals', data.sizes.jpegOriginals], ['Download cache', data.sizes.downloads], ['Image previews', data.sizes.previews], ['Video posters', data.sizes.posters], ['Drive free', data.free], ['Drive total', data.total]]) {
       const item = el('div'); item.append(el('dt', '', label), el('dd', '', formatBytes(bytes))); list.append(item);
     }
     document.querySelector('#storage-clear-previews').disabled = false;
@@ -954,7 +955,7 @@ async function refreshActivity() {
     const { events } = await response.json();
     const list = document.querySelector('#activity-list');
     list.replaceChildren();
-    const labels = { 'service.started': 'ImageWorks started', 'archive.import_started': 'Import started', 'archive.import_completed': 'Import completed', 'archive.moved_to_processed': 'Archive moved to Processed', 'archive.import_failed': 'Import failed', 'archive.move_failed': 'Could not move archive', 'download.started': 'Download started', 'download.completed': 'Download completed', 'download.failed': 'Download failed', 'gallery.trash_move': 'Gallery moved to Trash', 'gallery.trash_restore': 'Gallery restored', 'gallery.trash_delete': 'Gallery permanently deleted', 'gallery.created': 'Gallery created', 'gallery.image_uploaded': 'Image uploaded', 'gallery.cover_changed': 'Gallery cover changed', 'image.trash_move': 'File moved to Image Trash', 'image.trash_restore': 'File restored', 'image.trash_delete': 'File permanently deleted', 'image.trash_forget': 'File re-import allowed' };
+    const labels = { 'service.started': 'ImageWorkx started', 'archive.import_started': 'Import started', 'archive.import_completed': 'Import completed', 'archive.moved_to_processed': 'Archive moved to Processed', 'archive.import_failed': 'Import failed', 'archive.move_failed': 'Could not move archive', 'download.started': 'Download started', 'download.completed': 'Download completed', 'download.failed': 'Download failed', 'gallery.archived': 'Gallery archived to Outbox', 'gallery.trash_move': 'Gallery moved to Trash', 'gallery.trash_restore': 'Gallery restored', 'gallery.trash_delete': 'Gallery permanently deleted', 'gallery.created': 'Gallery created', 'gallery.image_uploaded': 'Image uploaded', 'gallery.cover_changed': 'Gallery cover changed', 'image.trash_move': 'File moved to Image Trash', 'image.trash_restore': 'File restored', 'image.trash_delete': 'File permanently deleted', 'image.trash_forget': 'File re-import allowed' };
     for (const event of events) {
       const item = el('li', event.level === 'error' ? 'activity-entry activity-error' : 'activity-entry');
       const date = new Date(event.timestamp);
@@ -1033,6 +1034,40 @@ async function refreshPilot() {
   } catch { /* The regular status indicator reports connection errors. */ }
 }
 setInterval(() => { if (viewer.open) refreshPilot(); }, 3000);
+
+function renderArchive(job) {
+  if (!job) return;
+  const status = document.querySelector('#archive-status');
+  const viewerStatus = document.querySelector('#viewer-archive-status');
+  document.querySelector('#archive-gallery').disabled = job.status === 'working';
+  let message = '';
+  if (job.status === 'working') message = `Archiving “${job.album}” to Outbox…`;
+  if (job.status === 'success') message = `Archived “${job.album}” to Outbox/${job.filename} (${formatBytes(job.size)}). Copy the ZIP to Inbox to restore it.`;
+  if (job.status === 'error') message = `Could not archive “${job.album}”. ${job.message}`;
+  status.hidden = !message;
+  if (status.textContent !== message) status.textContent = message;
+  const viewingArchivedGallery = viewer.open && currentAlbum?.id === job.album;
+  const viewerMessage = viewingArchivedGallery && job.status !== 'success' ? message : '';
+  if (viewerStatus.textContent !== viewerMessage) viewerStatus.textContent = viewerMessage;
+  if (viewingArchivedGallery && job.status === 'success' && !albums.some(album => album.id === job.album)) viewer.close();
+}
+
+document.querySelector('#archive-gallery').addEventListener('click', async event => {
+  if (!currentAlbum) return;
+  const album = currentAlbum;
+  if (!window.confirm(`Archive “${album.name}”? ImageWorkx will save a verified ZIP in Outbox and remove the gallery. Copy the ZIP to Inbox to restore it.`)) return;
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/gallery-archive', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: album.id }) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Could not start the archive.');
+    renderArchive(data.job);
+  } catch (error) {
+    document.querySelector('#viewer-archive-status').textContent = error.message;
+    button.disabled = false;
+  }
+});
 
 document.querySelector('#trash-gallery').addEventListener('click', async event => {
   if (!currentAlbum) return;

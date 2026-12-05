@@ -1,6 +1,8 @@
 # ImageWorks data is stored separately and must not be committed.
 /Gallery/
 /Inbox/
+/Outbox/
+/.archived-gallery-*/
 /Processed/
 /.downloads/
 /.previews/

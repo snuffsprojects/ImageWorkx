@@ -15,11 +15,13 @@ const galleryMedia = require('./gallery-media');
 const imageTrash = require('./image-trash');
 const metadataBackup = require('./metadata-backup');
 const { moveToTrash, listTrash, restoreTrash, deleteTrash } = require('./gallery-trash');
+const { archiveGallery, restoreGallery } = require('./gallery-archive');
 const { listDownloadCache, removeDownloadCache } = require('./download-cache');
 
 const ROOT = __dirname;
 const DATA_ROOT = path.resolve(process.env.IMAGEWORKS_DATA || ROOT);
 const INBOX = path.join(DATA_ROOT, 'Inbox');
+const OUTBOX = path.join(DATA_ROOT, 'Outbox');
 const PROCESSED = path.join(DATA_ROOT, 'Processed');
 const { planMove, executeMove } = require('./processed-archives');
 const GALLERY = path.join(DATA_ROOT, 'Gallery');
@@ -52,6 +54,7 @@ let scanRunning = false;
 let cacheRemovalRunning = false;
 let galleryTrashRunning = false;
 let pilotJob = { status: 'idle' };
+let archiveJob = { status: 'idle' };
 let summaryCache = null;
 let summaryGeneration = 0;
 let summaryScan = null;
@@ -201,9 +204,17 @@ async function walkImages(root, current = root) {
 }
 
 function run7zip(archive, destination) {
+  return runArchiveCommand(['x', '-y', '-p', `-o${destination}`, archive]);
+}
+
+function packZip(archive, cwd, entry) {
+  return runArchiveCommand(['a', '-tzip', archive, '--', entry], cwd);
+}
+
+function runArchiveCommand(args, cwd) {
   return new Promise((resolve, reject) => {
     const command = process.env.SEVENZIP || '7z';
-    const child = spawn(command, ['x', '-y', '-p', `-o${destination}`, archive], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-16384); });
@@ -215,7 +226,8 @@ function run7zip(archive, destination) {
     });
     child.on('close', (code, signal) => {
       if (code === 0) return resolve();
-      const error = new Error(`Archive extraction failed (${signal ? `signal ${signal}` : `exit code ${code}`}): ${(stderr || stdout).trim().slice(-2000) || 'No diagnostic output.'}`);
+      const operation = args[0] === 'x' ? 'extraction' : 'creation';
+      const error = new Error(`Archive ${operation} failed (${signal ? `signal ${signal}` : `exit code ${code}`}): ${(stderr || stdout).trim().slice(-2000) || 'No diagnostic output.'}`);
       Object.assign(error, { command, exitCode: code, signal, stdout, stderr });
       reject(error);
     });
@@ -242,6 +254,13 @@ async function importArchive(archive) {
   try {
     await fsp.mkdir(tempDir, { recursive: true });
     await run7zip(archive, tempDir);
+    const restored = await restoreGallery(tempDir, GALLERY, TRASH);
+    if (restored !== null) {
+      invalidateSummary();
+      activity = { status: 'success', message: `Restored gallery ${restored}`, archive: path.basename(archive), updatedAt: new Date().toISOString() };
+      log('info', 'archive.import_completed', { archive, album: restored, durationMs: Date.now() - started });
+      return;
+    }
     const images = await walkImages(tempDir);
     if (!images.length) throw new Error('The archive did not contain any supported media files.');
     await fsp.mkdir(albumDir, { recursive: true });
@@ -549,6 +568,10 @@ async function serveFile(req, res, root, relative) {
     const stat = await fsp.stat(file);
     if (!stat.isFile()) throw new Error('Not a file');
     const headers = { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': stat.size, 'Cache-Control': 'no-cache', 'Accept-Ranges': 'bytes' };
+    if (root === GALLERY) {
+      headers['Content-Security-Policy'] = 'sandbox';
+      headers['X-Content-Type-Options'] = 'nosniff';
+    }
     let range;
     if (req.headers.range) {
       range = parseRange(req.headers.range, stat.size);
@@ -615,7 +638,7 @@ async function directorySize(dir) {
 }
 
 async function storageInfo() {
-  const folders = { jpegOriginals: migration.originals, inbox: INBOX, processed: PROCESSED, downloads: DOWNLOAD_CACHE, trash: TRASH, imageTrash: IMAGE_TRASH, previews: PREVIEW_CACHE, posters: path.join(DATA_ROOT, '.posters') };
+  const folders = { jpegOriginals: migration.originals, inbox: INBOX, outbox: OUTBOX, processed: PROCESSED, downloads: DOWNLOAD_CACHE, trash: TRASH, imageTrash: IMAGE_TRASH, previews: PREVIEW_CACHE, posters: path.join(DATA_ROOT, '.posters') };
   const sizes = {};
   for (const [name, dir] of Object.entries(folders)) sizes[name] = await directorySize(dir);
   sizes.gallery = (await getSummary()).reduce((sum, album) => sum + album.sizeBytes, 0);
@@ -647,7 +670,7 @@ async function handleRequest(req, res) {
   if (!(remote === '127.0.0.1' || remote === '::1' || (process.env.LAN_PREFIX && remote.startsWith(process.env.LAN_PREFIX)))) return sendJson(res, 403, { error: 'Home network only.' });
   if (req.method === 'POST' && req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return sendJson(res, 403, { error: 'Origin not allowed.' });
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  if (url.pathname === '/api/albums') return sendJson(res, 200, { albums: await (url.searchParams.get('summary') === '1' && !url.searchParams.has('id') ? getSummary() : getAlbums({ id: url.searchParams.has('id') ? url.searchParams.get('id') : undefined, summary: url.searchParams.get('summary') === '1' })), activity });
+  if (url.pathname === '/api/albums') return sendJson(res, 200, { albums: await (url.searchParams.get('summary') === '1' && !url.searchParams.has('id') ? getSummary() : getAlbums({ id: url.searchParams.has('id') ? url.searchParams.get('id') : undefined, summary: url.searchParams.get('summary') === '1' })), activity, archiveJob });
 
   if (url.pathname === '/api/albums/create' && req.method === 'POST') {
     const body = await readJson(req);
@@ -824,6 +847,27 @@ async function handleRequest(req, res) {
     } catch (error) { return sendJson(res, 400, { error: error.code === 'ENOENT' ? 'Gallery or image not found.' : error.message }); }
     finally { galleryTrashRunning = false; }
   }
+  if (url.pathname === '/api/gallery-archive') {
+    if (req.method === 'GET') return sendJson(res, 200, { job: archiveJob });
+    if (req.method === 'POST') {
+      const body = await readJson(req);
+      if (galleryOperationsBusy()) return sendJson(res, 409, { error: 'Wait for the current gallery operation to finish.' });
+      galleryTrashRunning = true;
+      archiveJob = { status: 'working', album: body.id };
+      archiveGallery({
+        galleryRoot: GALLERY, outbox: OUTBOX, name: body.id, pack: packZip, extract: run7zip,
+        cleanupError: error => log('error', 'archive.cleanup_failed', { album: body.id, error })
+      }).then(result => {
+        invalidateSummary();
+        archiveJob = { status: 'success', album: result.name, filename: result.filename, size: result.size };
+        log('info', 'gallery.archived', { album: result.name, archive: result.filename });
+      }).catch(error => {
+        archiveJob = { status: 'error', album: body.id, message: error.code === 'ENOENT' ? 'Gallery or archive working folder not found.' : error.message };
+        log('error', 'gallery.archive_failed', { album: body.id, error });
+      }).finally(() => { galleryTrashRunning = false; });
+      return sendJson(res, 202, { job: archiveJob });
+    }
+  }
   if (url.pathname === '/api/gallery-trash' && req.method === 'GET') return sendJson(res, 200, { entries: await listTrash(TRASH) });
   if (['/api/gallery-trash/move', '/api/gallery-trash/restore', '/api/gallery-trash/delete'].includes(url.pathname) && req.method === 'POST') {
     const body = await readJson(req);
@@ -879,7 +923,7 @@ async function handleRequest(req, res) {
 }
 
 async function main() {
-  await Promise.all([fsp.mkdir(INBOX, { recursive: true }), fsp.mkdir(GALLERY, { recursive: true }), fsp.mkdir(DOWNLOAD_CACHE, { recursive: true })]);
+  await Promise.all([fsp.mkdir(INBOX, { recursive: true }), fsp.mkdir(OUTBOX, { recursive: true }), fsp.mkdir(GALLERY, { recursive: true }), fsp.mkdir(DOWNLOAD_CACHE, { recursive: true })]);
   await loadState();
   await migration.load();
   setInterval(() => migration.tick(), 2000).unref();

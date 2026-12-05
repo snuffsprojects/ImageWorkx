@@ -31,6 +31,7 @@
         <p><strong>Add ZIP or RAR files:</strong> copy your archives into the ImageWorkx Inbox folder on the server. They’ll appear in the gallery after import.</p>
         <p>If you have configured a network share, use your server’s address and share name to access it.</p>
       </aside>
+      <p id="archive-status" class="pilot-status" role="status" hidden></p>
       <section id="collection-section" class="gallery-section">
         <div class="section-heading"><h2>Galleries</h2><span id="collection-count"></span></div>
         <div id="album-grid" class="album-grid" aria-live="polite"></div>
@@ -169,7 +170,7 @@
   <dialog id="viewer" class="viewer">
     <div class="viewer-bar">
       <div><button id="back" class="icon-button" aria-label="Back to galleries">←</button><div><small id="viewer-model" class="viewer-model"></small><strong id="viewer-title"></strong><small id="viewer-count"></small></div></div>
-      <div class="viewer-actions"><label id="thread-webm-option" class="webm-option" hidden><input id="thread-include-webm" type="checkbox"> WebM videos</label><button id="update-thread" class="text-button update-thread" type="button" hidden>Update thread</button><button id="add-images" class="text-button" type="button" title="JPEG, PNG, GIF, WebP, AVIF, BMP or TIFF; maximum 100 MB per file">Add images</button><button id="import-links" class="text-button" type="button" aria-expanded="false">Import links</button><button id="select-images" class="text-button" type="button" aria-pressed="false">Select images</button><button id="edit-tags" class="text-button" type="button">Tags</button><details class="viewer-more"><summary class="text-button">More</summary><div><button id="jxl-pilot" class="text-button" type="button">JPEG XL pilot</button><button id="rename" class="text-button" type="button">Rename</button><button id="trash-gallery" class="text-button danger-button" type="button">Move to Trash</button></div></details><button id="close" class="icon-button" aria-label="Close gallery">×</button></div>
+      <div class="viewer-actions"><label id="thread-webm-option" class="webm-option" hidden><input id="thread-include-webm" type="checkbox"> WebM videos</label><button id="update-thread" class="text-button update-thread" type="button" hidden>Update thread</button><button id="add-images" class="text-button" type="button" title="JPEG, PNG, GIF, WebP, AVIF, BMP or TIFF; maximum 100 MB per file">Add images</button><button id="import-links" class="text-button" type="button" aria-expanded="false">Import links</button><button id="select-images" class="text-button" type="button" aria-pressed="false">Select images</button><button id="edit-tags" class="text-button" type="button">Tags</button><details class="viewer-more"><summary class="text-button">More</summary><div><button id="jxl-pilot" class="text-button" type="button">JPEG XL pilot</button><button id="rename" class="text-button" type="button">Rename</button><button id="archive-gallery" class="text-button" type="button">Archive gallery</button><button id="trash-gallery" class="text-button danger-button" type="button">Move to Trash</button></div></details><button id="close" class="icon-button" aria-label="Close gallery">×</button></div>
     </div>
     <input id="upload-images" type="file" accept=".jpg,.jpeg,.png,.gif,.webp,.avif,.bmp,.tif,.tiff" multiple hidden>
     <p id="upload-status" class="upload-status" role="status"></p>
@@ -194,6 +195,7 @@
     <p id="batch-status" class="batch-status" role="status"></p>
     <div id="viewer-tags" class="viewer-tags" aria-label="Gallery tags"></div>
     <p id="thread-update-message" class="thread-update-message" role="status"></p>
+    <p id="viewer-archive-status" class="pilot-status" role="status"></p>
     <p id="pilot-status" class="pilot-status" role="status"></p>
     <p id="viewer-error" class="form-error" role="alert"></p>
     <button id="gallery-back-to-top" class="back-to-top" type="button" aria-label="Back to top of gallery" title="Back to top" hidden>↑</button>

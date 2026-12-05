@@ -329,4 +329,66 @@ test('web interface, gallery, rename, and origin protection', async t => {
   await new Promise(resolve => setTimeout(resolve, 800));
   const latest = await fs.readFile(path.join(root, 'Logs/imageworks.log'), 'utf8');
   assert.equal(latest.split('\n').filter(line => line.includes('archive.import_failed')).length, 1);
+
+  const archiveEndpoint = '/api/gallery-archive';
+  async function archive(name) {
+    assert.equal((await postWhenIdle(archiveEndpoint, JSON.stringify({ id: name }))).status, 202);
+    for (let i = 0; i < 100; i++) {
+      const { job } = await (await fetch(base + archiveEndpoint)).json();
+      if (job.status !== 'working') return job;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    assert.fail('Archive did not finish');
+  }
+
+  const gallery = path.join(root, 'Gallery/Manual Gallery');
+  const nested = path.join(gallery, 'nested');
+  await fs.mkdir(nested);
+  const media = Buffer.from([0, 22, 123, 255]);
+  await fs.writeFile(path.join(nested, 'small.jpg.imageworks.jxl'), media);
+  assert.equal((await postWhenIdle('/api/tags/assign', JSON.stringify({ album: 'Manual Gallery', ids: [tag.id] }))).status, 200);
+  assert.equal((await postWhenIdle('/api/collections/add', JSON.stringify({ collection: 'favourites', album: 'Manual Gallery', path: 'first.jpg' }))).status, 200);
+  const names = await fs.readdir(gallery);
+  const archivedMetadata = await Promise.all(names.filter(name => name.startsWith('.')).map(async name => [name, await fs.readFile(path.join(gallery, name))]));
+
+  await fs.symlink('first.jpg', path.join(gallery, 'link.jpg'));
+  const failedArchive = await archive('Manual Gallery');
+  assert.equal(failedArchive.status, 'error');
+  assert.match(failedArchive.message, /link or special file/);
+  assert.ok(await fs.stat(path.join(gallery, 'first.jpg')));
+  assert.deepEqual(await fs.readdir(path.join(root, 'Outbox')), []);
+  await fs.unlink(path.join(gallery, 'link.jpg'));
+
+  const completedArchive = await archive('Manual Gallery');
+  assert.equal(completedArchive.status, 'success', completedArchive.message);
+  assert.match(completedArchive.filename, /\.zip$/);
+  await assert.rejects(fs.stat(gallery), { code: 'ENOENT' });
+  assert.equal((await (await fetch(base + '/api/storage')).json()).sizes.outbox, completedArchive.size);
+
+  const inbox = path.join(root, 'Inbox', 'renamed-archive.zip');
+  const outbox = path.join(root, 'Outbox', completedArchive.filename);
+  await fs.copyFile(outbox, inbox);
+  for (let i = 0; i < 100; i++) {
+    if (!await fs.stat(inbox).catch(() => null)) break;
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  await assert.rejects(fs.stat(inbox), { code: 'ENOENT' });
+  const processed = (await fs.readdir(path.join(root, 'Processed'))).find(name => name.startsWith('renamed-archive.zip-'));
+  assert.ok(processed);
+  assert.deepEqual(await fs.readFile(path.join(nested, 'small.jpg.imageworks.jxl')), media);
+  for (const [name, saved] of archivedMetadata) assert.deepEqual(await fs.readFile(path.join(gallery, name)), saved);
+  const restoredFavourites = (await (await fetch(base + '/api/collections?id=favourites')).json()).collection;
+  assert.equal(restoredFavourites.items.find(item => item.sourceName === 'Manual Gallery').state, 'available');
+
+  await fs.copyFile(outbox, path.join(root, 'Inbox', 'duplicate-gallery.zip'));
+  for (let i = 0; i < 100; i++) {
+    const activity = (await (await fetch(base + '/api/albums?summary=1')).json()).activity;
+    if (activity.archive === 'duplicate-gallery.zip' && activity.status === 'error') break;
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+  const conflict = (await (await fetch(base + '/api/albums?summary=1')).json()).activity;
+  assert.equal(conflict.status, 'error');
+  assert.match(conflict.message, /already exists/);
+  assert.ok(await fs.stat(path.join(root, 'Inbox', 'duplicate-gallery.zip')));
+  assert.deepEqual(await fs.readdir(gallery), names);
 });
